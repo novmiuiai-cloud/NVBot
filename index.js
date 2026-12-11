@@ -25,7 +25,9 @@ function formatDuration(totalSeconds) {
 }
 
 async function handleCommand(sock, msg, text) {
-  const cmd = text.toLowerCase().split(/\s+/)[0];
+  const parts = text.split(/\s+/);
+  const cmd = parts[0].toLowerCase();
+  const argText = text.slice(parts[0].length).trim();
   const jid = msg.key.remoteJid;
 
   if (cmd === '!ping') {
@@ -44,6 +46,12 @@ async function handleCommand(sock, msg, text) {
       { text: `NVBot v1.0.0\nNode.js: ${process.version}\nCreator: novmiui` },
       { quoted: msg }
     );
+  } else if (cmd === '!echo') {
+    if (!argText) {
+      await sock.sendMessage(jid, { text: 'Format: !echo <teks>' }, { quoted: msg });
+      return;
+    }
+    await sock.sendMessage(jid, { text: argText }, { quoted: msg });
   } else if (cmd === '!help') {
     await sock.sendMessage(
       jid,
@@ -53,6 +61,7 @@ async function handleCommand(sock, msg, text) {
           '- !ping : cek respon bot',
           '- !status : cek uptime & memori',
           '- !info : info versi & runtime',
+          '- !echo <teks> : ulangi pesan teks',
           '- !help : tampilkan menu ini'
         ].join('\n')
       },
