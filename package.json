@@ -1,13 +1,16 @@
 {
   "name": "nvbot",
-  "version": "1.0.0",
-  "description": "NVBot WhatsApp bot project by novmiui",
+  "version": "2.0.0",
+  "description": "NVBot WhatsApp Bot",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
   },
+  "author": "novmiuiai-cloud",
   "dependencies": {
-    "@whiskeysockets/baileys": "latest",
-    "pino": "latest"
+    "@hapi/boom": "^10.0.1",
+    "@whiskeysockets/baileys": "^6.7.16",
+    "node-cache": "^5.1.2",
+    "pino": "^9.5.0"
   }
 }
