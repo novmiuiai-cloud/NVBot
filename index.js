@@ -16,6 +16,51 @@ function extractMessageText(msg) {
   ).trim();
 }
 
+function formatDuration(totalSeconds) {
+  const sec = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(sec / 3600);
+  const minutes = Math.floor((sec % 3600) / 60);
+  const seconds = sec % 60;
+  return `${hours}j ${minutes}m ${seconds}d`;
+}
+
+async function handleCommand(sock, msg, text) {
+  const cmd = text.toLowerCase().split(/\s+/)[0];
+  const jid = msg.key.remoteJid;
+
+  if (cmd === '!ping') {
+    await sock.sendMessage(jid, { text: 'pong' }, { quoted: msg });
+  } else if (cmd === '!status') {
+    const uptime = formatDuration(process.uptime());
+    const memMb = (process.memoryUsage().rss / 1024 / 1024).toFixed(1);
+    await sock.sendMessage(
+      jid,
+      { text: `NVBot aktif\nUptime: ${uptime}\nMemori: ${memMb} MB` },
+      { quoted: msg }
+    );
+  } else if (cmd === '!info') {
+    await sock.sendMessage(
+      jid,
+      { text: `NVBot v1.0.0\nNode.js: ${process.version}\nCreator: novmiui` },
+      { quoted: msg }
+    );
+  } else if (cmd === '!help') {
+    await sock.sendMessage(
+      jid,
+      {
+        text: [
+          'Daftar Perintah NVBot:',
+          '- !ping : cek respon bot',
+          '- !status : cek uptime & memori',
+          '- !info : info versi & runtime',
+          '- !help : tampilkan menu ini'
+        ].join('\n')
+      },
+      { quoted: msg }
+    );
+  }
+}
+
 async function startBot() {
   if (isStarting) return;
   isStarting = true;
@@ -53,18 +98,9 @@ async function startBot() {
       if (!msg?.message || msg.key?.fromMe) return;
 
       const text = extractMessageText(msg);
-      if (!text) return;
+      if (!text.startsWith('!')) return;
 
-      if (text === '!ping') {
-        await sock.sendMessage(msg.key.remoteJid, { text: 'pong' }, { quoted: msg });
-      } else if (text === '!status') {
-        const uptimeSec = Math.floor(process.uptime());
-        await sock.sendMessage(
-          msg.key.remoteJid,
-          { text: `NVBot aktif | Uptime: ${uptimeSec}s` },
-          { quoted: msg }
-        );
-      }
+      await handleCommand(sock, msg, text);
     });
   } catch (err) {
     isStarting = false;
