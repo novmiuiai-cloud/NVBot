@@ -15,6 +15,14 @@ Bot WhatsApp pengoptimal media **SWHD** (Status WA HD) yang dibangun ulang agar 
   - Reconnect *exponential backoff* + cleanup socket lama + `keepAliveIntervalMs` lebih rapat (`18s`).
   - Zero nomor pribadi di kode — semua lewat `.env`.
 
+## Instalasi 1 Perintah di VPS Ubuntu (Mode Aman Berdampingan)
+
+Untuk VPS 1 vCPU / 1 GB RAM yang sudah menjalankan aplikasi lain, gunakan `setup-vps.sh`. Skrip ini **tidak menyentuh Node.js/FFmpeg yang sudah ada**, hanya memasang paket yang kurang (`imagemagick`, font DejaVu), dan mengunci NVBot lewat `systemd` (`Nice=19`, `CPUQuota=60%`, `MemoryMax=400M`):
+
+```sh
+git clone https://github.com/novmiuiai-cloud/NVBot.git /opt/NVBot && sh /opt/NVBot/setup-vps.sh
+```
+
 ## Instalasi Minimal di Termux (1 Kali)
 
 Pastikan repo berada di memori internal Termux (`~/NVBot`), **bukan** `/sdcard`.
