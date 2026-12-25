@@ -48,6 +48,7 @@ test('loadConfig uses safe 2-3GB Termux defaults and strips non-digits from phon
   assert.equal(cfg.NOMOR_BOT, '6281234567890');
   assert.equal(cfg.ADMIN.NOMOR_WA, '6281122223333');
   assert.equal(cfg.WATERMARK.TEKS, 'novedia');
+  assert.equal(cfg.WATERMARK.OPACITY, 0.25);
   assert.equal(cfg.FFMPEG.THREADS, '1');
   assert.equal(cfg.BATAS_UKURAN_MB, 120);
   assert.ok(cfg.TARGET_VIDEO_STORY_MB <= cfg.BATAS_VIDEO_STORY_MB);

@@ -103,7 +103,7 @@ function loadConfig(env = process.env) {
     SWHD_KIRIM_DOKUMEN_JIKA_LEBIH: toBool(env.SWHD_KIRIM_DOKUMEN_JIKA_LEBIH, false),
     WATERMARK: {
       TEKS: (env.WATERMARK_TEXT || 'novedia').trim() || 'novedia',
-      OPACITY: toFloat(env.WATERMARK_OPACITY, 0.5, 0.1, 1.0),
+      OPACITY: toFloat(env.WATERMARK_OPACITY, 0.25, 0.05, 1.0),
       JALUR_FONT_MANUAL: (env.WATERMARK_FONT_PATH || '').trim(),
     },
     FFMPEG: {

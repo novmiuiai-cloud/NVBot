@@ -270,8 +270,8 @@ function bangunFilterWatermarkVideo({ text, fontPath, opacity, width, height, du
   const { fontSize, margin } = hitungUkuranWatermark(width, height);
   const wmTeks = escapeDrawtext(text || 'novedia');
   const opsiFont = fontPath ? `fontfile='${escapeDrawtext(fontPath)}':` : '';
-  const alpha = clamp(Number(opacity) || 0.5, 0.1, 1.0).toFixed(2);
-  const shadowAlpha = clamp((Number(opacity) || 0.5) * 0.7, 0.15, 0.75).toFixed(2);
+  const alpha = clamp(Number(opacity) || 0.25, 0.05, 1.0).toFixed(2);
+  const shadowAlpha = clamp((Number(opacity) || 0.25) * 0.6, 0.08, 0.65).toFixed(2);
 
   const durasiAman = Number.isFinite(durationSec) && durationSec > 0.5 ? durationSec : 15;
   let progresExpr;
@@ -529,6 +529,7 @@ async function prosesSwhdVideo({ inputPath, outputPath, config, enhance, daftarT
 
 async function pilihPosisiWatermarkFoto(jalurFoto, margin, config) {
   const targetLuma = 210;
+  const baseAlpha = clamp(Number(config?.WATERMARK?.OPACITY) || 0.25, 0.05, 1.0);
   const koordinatGrid = [
     { x: `${margin}`, y: `${margin}`, tengah: false },
     { x: '(w-tw)/2', y: `${margin}`, tengah: false },
@@ -540,6 +541,15 @@ async function pilihPosisiWatermarkFoto(jalurFoto, margin, config) {
     { x: '(w-tw)/2', y: `h-th-${margin}`, tengah: false },
     { x: `w-tw-${margin}`, y: `h-th-${margin}`, tengah: false },
   ];
+
+  const fallback = {
+    x: `w-tw-${margin}`,
+    y: `h-th-${margin}`,
+    fontColor: 'white',
+    shadowColor: 'black',
+    alpha: Number(baseAlpha.toFixed(2)),
+    shadowAlpha: Number(clamp(baseAlpha * 0.6, 0.08, 0.65).toFixed(2)),
+  };
 
   try {
     const { stdout } = await jalankanBiner(
@@ -557,13 +567,7 @@ async function pilihPosisiWatermarkFoto(jalurFoto, margin, config) {
     );
 
     if (!Buffer.isBuffer(stdout) || stdout.length < 9) {
-      return {
-        x: `w-tw-${margin}`,
-        y: `h-th-${margin}`,
-        fontColor: 'white',
-        shadowColor: 'black',
-        alpha: 0.48,
-      };
+      return fallback;
     }
 
     let indeksTerbaik = 8;
@@ -585,22 +589,21 @@ async function pilihPosisiWatermarkFoto(jalurFoto, margin, config) {
 
     // Kontras adaptif: jika area sangat putih, gunakan teks gelap halus agar tetap terbaca.
     const areaTerang = lumaTerbaik >= 232;
+    const rawAlpha = areaTerang
+      ? baseAlpha * 0.72
+      : (lumaTerbaik <= 70 ? baseAlpha * 0.9 : baseAlpha);
+    const alpha = clamp(rawAlpha, 0.05, 1.0);
     return {
       x: koordinatGrid[indeksTerbaik].x,
       y: koordinatGrid[indeksTerbaik].y,
       fontColor: areaTerang ? 'black' : 'white',
       shadowColor: areaTerang ? 'white' : 'black',
-      alpha: areaTerang ? 0.32 : (lumaTerbaik <= 70 ? 0.45 : 0.52),
+      alpha: Number(alpha.toFixed(2)),
+      shadowAlpha: Number(clamp(alpha * 0.6, 0.08, 0.65).toFixed(2)),
     };
   } catch (err) {
     console.error('[WM-GRID]', err.message);
-    return {
-      x: `w-tw-${margin}`,
-      y: `h-th-${margin}`,
-      fontColor: 'white',
-      shadowColor: 'black',
-      alpha: 0.48,
-    };
+    return fallback;
   }
 }
 
@@ -649,7 +652,7 @@ async function prosesFotoViaFfmpeg(sumberPath, outputPath, config, enhance) {
   const filterWatermark =
     `drawtext=${opsiFont}text='${wmTeks}':fontsize=${fontSize}:` +
     `fontcolor=${posisi.fontColor}@${posisi.alpha}:` +
-    `shadowcolor=${posisi.shadowColor}@0.35:shadowx=1:shadowy=1:` +
+    `shadowcolor=${posisi.shadowColor}@${posisi.shadowAlpha}:shadowx=1:shadowy=1:` +
     `x='${posisi.x}':y='${posisi.y}'`;
 
   const vf = `${filterScale}${filterEnhance},${filterWatermark}`;
