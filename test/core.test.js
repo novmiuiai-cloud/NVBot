@@ -104,7 +104,7 @@ test('watermark diagonal uses video duration and proportional font size', () => 
   assert.match(longFilter, /fontsize=13/);
 });
 
-test('enhance filter includes bicubic, eq, and luma-only unsharp; ringan skips enhance', () => {
+test('enhance filter includes bicubic/fast 4K downscale, eq, and luma-only unsharp 3x3; ringan skips enhance', () => {
   const enh = bangunFilterScaleDanEnhance({
     width: 1080,
     height: 1920,
@@ -113,7 +113,16 @@ test('enhance filter includes bicubic, eq, and luma-only unsharp; ringan skips e
   });
   assert.match(enh, /flags=bicubic/);
   assert.match(enh, /eq=contrast=/);
-  assert.match(enh, /unsharp=5:5:/);
+  assert.match(enh, /unsharp=3:3:/);
+
+  const enh4k = bangunFilterScaleDanEnhance({
+    width: 2160,
+    height: 3840,
+    targetShortSide: 1080,
+    enhance: true,
+  });
+  assert.match(enh4k, /flags=bilinear/);
+  assert.match(enh4k, /unsharp=3:3:/);
 
   const ringan = bangunFilterScaleDanEnhance({
     width: 1080,

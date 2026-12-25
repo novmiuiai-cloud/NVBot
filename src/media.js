@@ -296,11 +296,13 @@ function bangunFilterWatermarkVideo({ text, fontPath, opacity, width, height, du
 }
 
 /**
- * Filter enhance video yang jernih ala TikTok namun tetap ringan di RAM 2–3 GB Termux.
- * Tidak memakai denoiser temporal berat (nlmeans/hqdn3d tinggi) agar HP kentang tidak hang.
+ * Filter enhance video yang jernih ala TikTok dan tetap cepat di VPS 1 vCPU (termasuk sumber 4K).
+ * Tidak memakai denoiser temporal berat (nlmeans/hqdn3d tinggi) agar proses tidak timeout.
  */
 function bangunFilterScaleDanEnhance({ width, height, targetShortSide, enhance }) {
-  const scaleFlags = enhance ? 'bicubic' : 'bilinear';
+  const inputShort = Math.min(Number(width) || 0, Number(height) || 0);
+  const isOversized4k = inputShort > targetShortSide * 1.5;
+  const scaleFlags = enhance && !isOversized4k ? 'bicubic' : 'bilinear';
   const scaleFilter =
     `scale='if(lte(min(iw,ih),${targetShortSide}),trunc(iw/2)*2,` +
     `if(lt(iw,ih),${targetShortSide},trunc(iw*${targetShortSide}/ih/2)*2))':` +
@@ -315,7 +317,7 @@ function bangunFilterScaleDanEnhance({ width, height, targetShortSide, enhance }
   return (
     `${scaleFilter},` +
     `eq=contrast=1.05:saturation=1.10:brightness=0.01:gamma=1.02,` +
-    `unsharp=5:5:${sharpAmount}:3:3:0.0`
+    `unsharp=3:3:${sharpAmount}:3:3:0.0`
   );
 }
 

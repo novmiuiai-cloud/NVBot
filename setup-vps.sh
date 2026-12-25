@@ -75,6 +75,7 @@ if [ ! -f .env ]; then
   sed -i "s/^BATAS_UKURAN_MB=.*/BATAS_UKURAN_MB=100/" .env
   sed -i "s/^FFMPEG_THREADS=.*/FFMPEG_THREADS=1/" .env
   sed -i "s/^FFMPEG_PRESET=.*/FFMPEG_PRESET=superfast/" .env
+  sed -i "s/^TIMEOUT_VIDEO_DTK=.*/TIMEOUT_VIDEO_DTK=600/" .env
   sed -i "s/^MIN_DISK_BEBAS_MB=.*/MIN_DISK_BEBAS_MB=500/" .env
   sed -i "s/^MIN_RAM_BEBAS_MB=.*/MIN_RAM_BEBAS_MB=120/" .env
 
@@ -99,8 +100,8 @@ else
   echo "  - .env sudah ada, dilewati."
 fi
 
-# 4. Pasang systemd service berbatas CPU/RAM ketat agar NVEye tetap prioritas utama.
-echo "[4/5] Memasang layanan systemd 'nvbot' (prioritas rendah agar NVEye aman)..."
+# 4. Pasang systemd service berprioritas rendah agar aplikasi utama tetap diutamakan.
+echo "[4/5] Memasang layanan systemd 'nvbot'..."
 SERVICE_FILE="/etc/systemd/system/nvbot.service"
 cat > "$SERVICE_FILE" <<EOF
 [Unit]
@@ -117,13 +118,13 @@ Restart=always
 RestartSec=10
 RestartPreventExitStatus=42
 
-# Prioritas rendah & batas resource agar aplikasi utama (NVEye) tidak terganggu
+# Prioritas rendah agar aplikasi utama selalu diutamakan, namun cukup lega untuk 4K
 Nice=19
 CPUWeight=20
-CPUQuota=60%
+CPUQuota=90%
 IOWeight=20
-MemoryHigh=300M
-MemoryMax=400M
+MemoryHigh=450M
+MemoryMax=650M
 
 StandardOutput=journal
 StandardError=journal

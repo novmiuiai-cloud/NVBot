@@ -6,7 +6,7 @@ function teksMenuUtama(config) {
     '',
     'Balas angka untuk memilih mode:',
     '1. SWHD Jernih (Enhance HD + Auto < 64 MB)',
-    '2. SWHD Ringan (Cepat & hemat HP)',
+    '2. SWHD Ringan (Lebih cepat)',
     '3. Bantuan & Info',
     '',
     'Ketik *menu* kapan saja untuk kembali ke sini.',

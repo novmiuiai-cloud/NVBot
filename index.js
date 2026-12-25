@@ -213,7 +213,7 @@ async function tanganiDokumenSwhd(sock, jid, msg, docMsg, modeEnhance) {
 
   if (sedangMemprosesTugasBerat) {
     await kirimPesanAman(sock, jid, {
-      text: 'HP/server sedang memproses file lain. Mohon tunggu sebentar lalu kirim ulang ya.',
+      text: 'Server sedang memproses file lain. Mohon tunggu sebentar lalu kirim ulang ya.',
     });
     return;
   }
@@ -230,7 +230,7 @@ async function tanganiDokumenSwhd(sock, jid, msg, docMsg, modeEnhance) {
   const ramBebasMB = ambilRamBebasMB();
   if (ramBebasMB !== null && ramBebasMB < config.GUARD.MIN_RAM_BEBAS_MB) {
     await kirimPesanAman(sock, jid, {
-      text: 'Memori HP sedang padat. Tunggu sebentar lalu kirim ulang ya.',
+      text: 'Server sedang sibuk. Tunggu sebentar lalu kirim ulang ya.',
     });
     console.error(`[GUARD-RAM] Sisa RAM ${ramBebasMB} MB < ${config.GUARD.MIN_RAM_BEBAS_MB} MB`);
     return;
@@ -329,7 +329,7 @@ async function tanganiDokumenSwhd(sock, jid, msg, docMsg, modeEnhance) {
       await kirimPesanAman(sock, jid, { text: err.userMessage });
     } else if (err.killed || err.signal === 'SIGKILL') {
       await kirimPesanAman(sock, jid, {
-        text: 'Proses melebihi batas waktu aman agar HP tidak panas/hang. Coba kirim video yang lebih pendek atau pilih Menu *2* (SWHD Ringan).',
+        text: 'Proses video melebihi batas waktu server. Coba kirim video yang lebih pendek atau pilih Menu *2* (SWHD Ringan).',
       });
     } else if (apakahErrorJaringan(err)) {
       await kirimPesanAman(sock, jid, {
