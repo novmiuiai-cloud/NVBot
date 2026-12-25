@@ -4,9 +4,11 @@ auth_info*/
 creds.json
 baileys_store*.json
 .env
+.env.local
 cookies.txt
 *.key
 *.pem
+logs/
 *.log
 *.bak
 temp/
@@ -16,9 +18,13 @@ tmp/
 *.mkv
 *.webm
 *.avi
+*.3gp
 *.jpg
 *.jpeg
 *.png
 *.webp
 *.heic
+*.heif
+*.avif
 *.gif
+.DS_Store

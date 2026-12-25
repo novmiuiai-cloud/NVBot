@@ -1,50 +1,9 @@
 'use strict';
 
-// ============================================================================
-// [AMAN DIEDIT MANUAL] BAGIAN 1: KONFIGURASI UTAMA NVBOT
-// ============================================================================
-const KONFIGURASI = {
-  NAMA_BOT: 'NVBot',
-  NOMOR_BOT: '628139344463', // Pairing Code, awalan 62 tanpa +/spasi
-  ADMIN: {
-    NOMOR_WA: '6283163333692',
-    NOMOR_TAMPIL: '0831-6333-3692',
-  },
-  BATAS_UKURAN_MB: 200,
-  BATAS_VIDEO_STORY_MB: 64,
-  SWHD_KIRIM_DOKUMEN_JIKA_LEBIH_64MB: false,
-  WATERMARK: {
-    TEKS: 'NVBot',
-    UKURAN_FONT: 10,
-    WARNA: 'white',
-    MARGIN_PX: 12,
-    TARGET_KECERAHAN_FOTO: 215,
-    JALUR_FONT_MANUAL: '',
-  },
-  FFMPEG: {
-    PRESET: 'superfast',
-    THREADS: '1',
-    SCALE_FLAGS: 'bilinear',
-    SWHD_CRF: '23',
-    SWHD_RESOLUSI_MAKS: 1080,
-    SWHD_FOTO_LEBAR_MAKS: 1440,
-  },
-  KONEKSI: {
-    KEEP_ALIVE_MS: 25000,
-    CONNECT_TIMEOUT_MS: 60000,
-  },
-  TIMEOUT_SESI_MENU_MENIT: 5,
-  FOLDER_SESI: './session',
-  FOLDER_TEMP: './temp',
-};
-
-// ============================================================================
-// [JANGAN DIEDIT SEMBARANGAN] BAGIAN 2: IMPOR, KONSTANTA, & STATE
-// ============================================================================
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execFile } = require('child_process');
+const { Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 const {
   default: makeWASocket,
@@ -57,100 +16,48 @@ const { Boom } = require('@hapi/boom');
 const NodeCache = require('node-cache');
 const pino = require('pino');
 
-const EKSTENSI_VIDEO = new Set([
-  '.mp4', '.mov', '.mkv', '.webm', '.avi', '.3gp', '.m4v', '.flv',
-  '.ts', '.mts', '.m2ts', '.wmv', '.mpeg', '.mpg', '.ogv',
-]);
+const { loadDotEnv, loadConfig } = require('./src/config');
+const {
+  pastikanFolder,
+  hapusFileAman,
+  bersihkanFolderTempTotal,
+  ambilDiskBebasMB,
+  ambilRamBebasMB,
+  buatJadwalGC,
+} = require('./src/cleanup');
+const {
+  cekPrasyaratSistem,
+  klasifikasiDokumen,
+  prosesSwhdVideo,
+  prosesSwhdFoto,
+} = require('./src/media');
+const {
+  teksMenuUtama,
+  teksMenuSwhd,
+  teksMenuBantuan,
+} = require('./src/messages');
 
-const EKSTENSI_FOTO_STANDAR = new Set([
-  '.jpg', '.jpeg', '.png', '.webp',
-]);
-
-const EKSTENSI_FOTO_KHUSUS = new Set([
-  '.heic', '.heif', '.avif', '.tiff', '.tif', '.bmp',
-  '.gif', '.dng', '.raw', '.ico', '.jfif', '.psd',
-]);
+loadDotEnv();
+const config = loadConfig();
 
 const PERINTAH_MENU_GLOBAL = new Set(['menu', '!menu', '/menu', 'start', 'mulai']);
+const EXIT_LOGGED_OUT = 42;
+const BACKOFF_RECONNECT_MS = [4000, 8000, 15000, 30000, 60000];
+const FALLBACK_VERSION_FILE = path.join(config.FOLDER_SESI, '.wa_version.json');
 
 const sesiMenuPengguna = new Map();
-const msgRetryCounterCache = new NodeCache();
+const msgRetryCounterCache = new NodeCache({ stdTTL: 600, checkperiod: 120 });
 const loggerBaileys = pino({ level: 'silent' });
 
+let activeSock = null;
 let sedangMemprosesTugasBerat = false;
+let fileTempAktif = [];
 let timerPairing = null;
 let timerReconnect = null;
+let timerGC = null;
 let sedangReconnect = false;
-
-// ============================================================================
-// [JANGAN DIEDIT SEMBARANGAN] BAGIAN 3: UTILITAS SISTEM & EKSEKUSI BINER
-// ============================================================================
-function pastikanFolder(jalurFolder) {
-  if (!fs.existsSync(jalurFolder)) {
-    fs.mkdirSync(jalurFolder, { recursive: true });
-  }
-}
-
-function hapusFileAman(daftarFile) {
-  for (const file of daftarFile) {
-    if (!file) continue;
-    try {
-      if (fs.existsSync(file)) fs.unlinkSync(file);
-    } catch (err) {
-      console.error('[CLEANUP]', err.message);
-    }
-  }
-}
-
-function bersihkanFolderTempSaatBoot() {
-  pastikanFolder(KONFIGURASI.FOLDER_TEMP);
-  try {
-    for (const nama of fs.readdirSync(KONFIGURASI.FOLDER_TEMP)) {
-      const target = path.join(KONFIGURASI.FOLDER_TEMP, nama);
-      fs.rmSync(target, { recursive: true, force: true });
-    }
-  } catch (err) {
-    console.error('[BOOT-TEMP]', err.message);
-  }
-}
-
-function cariJalurFont() {
-  const kandidat = [
-    KONFIGURASI.WATERMARK.JALUR_FONT_MANUAL,
-    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
-    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
-    '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
-  ].filter(Boolean);
-
-  for (const jalur of kandidat) {
-    if (fs.existsSync(jalur)) return jalur;
-  }
-  return '';
-}
-
-function escapeDrawtext(teks) {
-  return String(teks || '')
-    .replace(/\\/g, '\\\\')
-    .replace(/:/g, '\\:')
-    .replace(/'/g, "\\'");
-}
-
-function jalankanBiner(cmd, args, opsi = {}) {
-  return new Promise((resolve, reject) => {
-    execFile(
-      cmd,
-      args,
-      { maxBuffer: 10 * 1024 * 1024, ...opsi },
-      (err, stdout, stderr) => {
-        if (err) {
-          err.stderr = stderr;
-          return reject(err);
-        }
-        resolve({ stdout, stderr });
-      }
-    );
-  });
-}
+let percobaanReconnect = 0;
+let sedangShutdown = false;
 
 function bukaBungkusPesan(message) {
   let msg = message;
@@ -191,77 +98,59 @@ function buatIdUnik() {
   return `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
 }
 
-// ============================================================================
-// [JANGAN DIEDIT SEMBARANGAN] BAGIAN 4: ANALISA GRID 3x3 WATERMARK FOTO
-// ============================================================================
-async function pilihPosisiWatermarkFoto(jalurFoto) {
-  const margin = KONFIGURASI.WATERMARK.MARGIN_PX;
-  const targetLuma = KONFIGURASI.WATERMARK.TARGET_KECERAHAN_FOTO;
-
-  const koordinatGrid = [
-    { x: `${margin}`, y: `${margin}`, tengah: false },
-    { x: '(w-tw)/2', y: `${margin}`, tengah: false },
-    { x: `w-tw-${margin}`, y: `${margin}`, tengah: false },
-    { x: `${margin}`, y: '(h-th)/2', tengah: false },
-    { x: '(w-tw)/2', y: '(h-th)/2', tengah: true },
-    { x: `w-tw-${margin}`, y: '(h-th)/2', tengah: false },
-    { x: `${margin}`, y: `h-th-${margin}`, tengah: false },
-    { x: '(w-tw)/2', y: `h-th-${margin}`, tengah: false },
-    { x: `w-tw-${margin}`, y: `h-th-${margin}`, tengah: false },
-  ];
-
-  try {
-    const { stdout } = await jalankanBiner(
-      'ffmpeg',
-      [
-        '-v', 'error',
-        '-threads', KONFIGURASI.FFMPEG.THREADS,
-        '-i', jalurFoto,
-        '-frames:v', '1',
-        '-vf', 'scale=3:3:flags=area,format=gray',
-        '-f', 'rawvideo',
-        'pipe:1',
-      ],
-      { encoding: 'buffer' }
-    );
-
-    if (!Buffer.isBuffer(stdout) || stdout.length < 9) {
-      return { x: `w-tw-${margin}`, y: `h-th-${margin}`, alpha: 0.45 };
-    }
-
-    let indeksTerbaik = 8;
-    let skorTerbaik = Infinity;
-    let lumaTerbaik = 180;
-
-    for (let i = 0; i < 9; i++) {
-      const luma = stdout[i];
-      let skor = Math.abs(luma - targetLuma);
-      if (koordinatGrid[i].tengah) skor += 35;
-      if (luma >= 253) skor += 25;
-
-      if (skor < skorTerbaik) {
-        skorTerbaik = skor;
-        indeksTerbaik = i;
-        lumaTerbaik = luma;
-      }
-    }
-
-    const alpha = lumaTerbaik >= 230 ? 0.35 : lumaTerbaik <= 70 ? 0.42 : 0.48;
-    return {
-      x: koordinatGrid[indeksTerbaik].x,
-      y: koordinatGrid[indeksTerbaik].y,
-      alpha,
-    };
-  } catch (err) {
-    console.error('[WM-GRID]', err.message);
-    return { x: `w-tw-${margin}`, y: `h-th-${margin}`, alpha: 0.45 };
-  }
+function apakahErrorJaringan(err) {
+  const teks = `${err?.code || ''} ${err?.message || ''}`.toLowerCase();
+  return /enotfound|econnreset|etimedout|eai_again|socket|network|connection closed|timed out|stream errored/.test(teks);
 }
 
-// ============================================================================
-// [JANGAN DIEDIT SEMBARANGAN] BAGIAN 5: MESIN PEMROSES SWHD (VIDEO & FOTO)
-// ============================================================================
-async function unduhDokumenKeDisk(sock, msg, tujuanPath) {
+function bacaCacheVersiWA() {
+  try {
+    if (!fs.existsSync(FALLBACK_VERSION_FILE)) return null;
+    const data = JSON.parse(fs.readFileSync(FALLBACK_VERSION_FILE, 'utf8'));
+    if (Array.isArray(data?.version) && data.version.length === 3) {
+      return data.version;
+    }
+  } catch (_) {}
+  return null;
+}
+
+function simpanCacheVersiWA(version) {
+  try {
+    pastikanFolder(config.FOLDER_SESI);
+    fs.writeFileSync(FALLBACK_VERSION_FILE, JSON.stringify({ version, ts: Date.now() }));
+  } catch (_) {}
+}
+
+async function ambilVersiBaileys() {
+  const cached = bacaCacheVersiWA();
+  try {
+    const info = await fetchLatestBaileysVersion();
+    if (Array.isArray(info?.version) && info.version.length === 3) {
+      simpanCacheVersiWA(info.version);
+      return info.version;
+    }
+  } catch (err) {
+    console.error('[VERSI-BAILEYS]', err.message);
+  }
+  return cached || [2, 3000, 1025190524];
+}
+
+function buatStreamBatasUkuran(batasByte) {
+  let terkumpul = 0;
+  return new Transform({
+    transform(chunk, _enc, cb) {
+      terkumpul += chunk.length;
+      if (terkumpul > batasByte) {
+        const err = new Error('FILE_TOO_LARGE_STREAM');
+        err.code = 'FILE_TOO_LARGE_STREAM';
+        return cb(err);
+      }
+      cb(null, chunk);
+    },
+  });
+}
+
+async function unduhDokumenKeDisk(sock, msg, tujuanPath, batasByte) {
   const stream = await downloadMediaMessage(
     msg,
     'stream',
@@ -271,165 +160,14 @@ async function unduhDokumenKeDisk(sock, msg, tujuanPath) {
       reuploadRequest: sock.updateMediaMessage,
     }
   );
-  await pipeline(stream, fs.createWriteStream(tujuanPath));
+  const limiter = buatStreamBatasUkuran(batasByte);
+  await pipeline(stream, limiter, fs.createWriteStream(tujuanPath));
 }
 
-async function prosesSwhdVideo(inputPath, outputPath) {
-  const maks = KONFIGURASI.FFMPEG.SWHD_RESOLUSI_MAKS;
-  const flags = KONFIGURASI.FFMPEG.SCALE_FLAGS;
-  const jalurFont = cariJalurFont();
-  const wmTeks = escapeDrawtext(KONFIGURASI.WATERMARK.TEKS);
-  const wmUkuran = KONFIGURASI.WATERMARK.UKURAN_FONT;
-  const wmWarna = KONFIGURASI.WATERMARK.WARNA;
-  const margin = KONFIGURASI.WATERMARK.MARGIN_PX;
-
-  const filterSkala =
-    `scale='if(lte(min(iw,ih),${maks}),trunc(iw/2)*2,if(lt(iw,ih),${maks},trunc(iw*${maks}/ih/2)*2))':` +
-    `'if(lte(min(iw,ih),${maks}),trunc(ih/2)*2,if(lt(iw,ih),trunc(ih*${maks}/iw/2)*2,${maks}))':flags=${flags}`;
-
-  const opsiFont = jalurFont ? `fontfile='${escapeDrawtext(jalurFont)}':` : '';
-  const filterWatermark =
-    `drawtext=${opsiFont}text='${wmTeks}':fontsize=${wmUkuran}:fontcolor=${wmWarna}@0.45:` +
-    `shadowcolor=black@0.30:shadowx=1:shadowy=1:` +
-    `x='${margin}+(w-tw-${margin * 2})*abs(mod(t/12,2)-1)':` +
-    `y='${margin}+(h-th-${margin * 2})*abs(mod(t/16,2)-1)'`;
-
-  const args = [
-    '-y',
-    '-v', 'error',
-    '-threads', KONFIGURASI.FFMPEG.THREADS,
-    '-i', inputPath,
-    '-vf', `${filterSkala},${filterWatermark}`,
-    '-c:v', 'libx264',
-    '-preset', KONFIGURASI.FFMPEG.PRESET,
-    '-crf', KONFIGURASI.FFMPEG.SWHD_CRF,
-    '-pix_fmt', 'yuv420p',
-    '-c:a', 'aac',
-    '-b:a', '128k',
-    '-movflags', '+faststart',
-    outputPath,
-  ];
-
-  await jalankanBiner('ffmpeg', args);
-}
-
-async function konversiFotoViaMagick(inputPath, hasilPngPath) {
-  await jalankanBiner('magick', [
-    `${inputPath}[0]`,
-    '-auto-orient',
-    hasilPngPath,
-  ]);
-}
-
-async function prosesFotoViaFfmpeg(sumberPath, outputPath) {
-  const lebarMaks = KONFIGURASI.FFMPEG.SWHD_FOTO_LEBAR_MAKS;
-  const flags = KONFIGURASI.FFMPEG.SCALE_FLAGS;
-  const posisi = await pilihPosisiWatermarkFoto(sumberPath);
-  const jalurFont = cariJalurFont();
-  const wmTeks = escapeDrawtext(KONFIGURASI.WATERMARK.TEKS);
-  const wmUkuran = KONFIGURASI.WATERMARK.UKURAN_FONT;
-  const wmWarna = KONFIGURASI.WATERMARK.WARNA;
-
-  const opsiFont = jalurFont ? `fontfile='${escapeDrawtext(jalurFont)}':` : '';
-  const filterWatermark =
-    `drawtext=${opsiFont}text='${wmTeks}':fontsize=${wmUkuran}:fontcolor=${wmWarna}@${posisi.alpha}:` +
-    `shadowcolor=black@0.25:shadowx=1:shadowy=1:x='${posisi.x}':y='${posisi.y}'`;
-
-  const vf = `scale='min(${lebarMaks},iw)':-2:flags=${flags},unsharp=3:3:0.5:3:3:0.0,${filterWatermark}`;
-
-  const args = [
-    '-y',
-    '-v', 'error',
-    '-threads', KONFIGURASI.FFMPEG.THREADS,
-    '-i', sumberPath,
-    '-frames:v', '1',
-    '-vf', vf,
-    '-q:v', '2',
-    outputPath,
-  ];
-
-  await jalankanBiner('ffmpeg', args);
-}
-
-async function prosesSwhdFoto(inputPath, ekstensi, outputPath, daftarTemp) {
-  if (EKSTENSI_FOTO_KHUSUS.has(ekstensi)) {
-    const tempPng = path.join(KONFIGURASI.FOLDER_TEMP, `mgk_${buatIdUnik()}.png`);
-    daftarTemp.push(tempPng);
-    await konversiFotoViaMagick(inputPath, tempPng);
-    await prosesFotoViaFfmpeg(tempPng, outputPath);
-    return;
-  }
-
-  try {
-    await prosesFotoViaFfmpeg(inputPath, outputPath);
-  } catch (errFfmpeg) {
-    console.error('[FOTO-FALLBACK-MAGICK]', errFfmpeg.message);
-    const tempPng = path.join(KONFIGURASI.FOLDER_TEMP, `fb_${buatIdUnik()}.png`);
-    daftarTemp.push(tempPng);
-    await konversiFotoViaMagick(inputPath, tempPng);
-    await prosesFotoViaFfmpeg(tempPng, outputPath);
-  }
-}
-
-// ============================================================================
-// [JANGAN DIEDIT SEMBARANGAN] BAGIAN 6: TEKS MENU & PANDUAN
-// ============================================================================
-function teksMenuUtama() {
-  return [
-    `*${KONFIGURASI.NAMA_BOT}*`,
-    '',
-    'Silakan pilih menu dengan membalas angka:',
-    '1. SWHD (Optimasi Foto/Video Status WA)',
-    '2. Bantuan & Kontak Admin',
-    '',
-    'Ketik *menu* kapan saja untuk kembali ke sini.',
-  ].join('\n');
-}
-
-function teksMenuSwhd() {
-  return [
-    '*Menu 1 — SWHD*',
-    '',
-    'Kirim foto atau video kamu sebagai *Dokumen* (bukan dari galeri biasa) agar kualitas asli tetap terjaga.',
-    '',
-    `• Batas ukuran file masuk: ${KONFIGURASI.BATAS_UKURAN_MB} MB`,
-    `• Batas hasil video Status WA: ${KONFIGURASI.BATAS_VIDEO_STORY_MB} MB`,
-    '• Hasil dikirim bersih tanpa caption, siap diteruskan ke Status WA.',
-    '',
-    'Balas *0* untuk kembali ke Menu Utama.',
-  ].join('\n');
-}
-
-function teksMenuBantuan() {
-  return [
-    '*Menu 2 — Bantuan*',
-    '',
-    '*Cara Pakai SWHD:*',
-    '1. Masuk ke Menu 1 (SWHD).',
-    '2. Tekan ikon klip/lampiran -> pilih *Dokumen*.',
-    '3. Pilih foto atau video dari penyimpanan HP lalu kirim.',
-    '4. Tunggu proses selesai, lalu teruskan hasilnya ke Status WA.',
-    '',
-    '*Navigasi:*',
-    '• *menu* / *start* / *mulai* : Ke Menu Utama',
-    '• *0* : Kembali 1 tingkat',
-    `• Sesi otomatis reset jika tidak aktif ${KONFIGURASI.TIMEOUT_SESI_MENU_MENIT} menit.`,
-    '',
-    '*Kontak Admin:*',
-    `${KONFIGURASI.ADMIN.NOMOR_TAMPIL}`,
-    `https://wa.me/${KONFIGURASI.ADMIN.NOMOR_WA}`,
-    '',
-    'Balas *0* untuk kembali ke Menu Utama.',
-  ].join('\n');
-}
-
-// ============================================================================
-// [JANGAN DIEDIT SEMBARANGAN] BAGIAN 7: HANDLER PESAN & NAVIGASI SESI
-// ============================================================================
 function ambilSesiAktif(jid) {
   const data = sesiMenuPengguna.get(jid);
   if (!data) return null;
-  const batasMs = KONFIGURASI.TIMEOUT_SESI_MENU_MENIT * 60 * 1000;
+  const batasMs = config.TIMEOUT_SESI_MENU_MENIT * 60 * 1000;
   if (Date.now() - data.terakhirAktif > batasMs) {
     sesiMenuPengguna.delete(jid);
     return null;
@@ -444,115 +182,167 @@ function setelSesi(jid, tahap) {
   });
 }
 
-async function tanganiDokumenSwhd(sock, jid, msg, docMsg) {
-  const namaFileAsli = docMsg.fileName || '';
-  const ekstensi = path.extname(namaFileAsli).toLowerCase();
-  const ukuranByte = ambilUkuranFileByte(docMsg.fileLength);
-  const batasMasukByte = KONFIGURASI.BATAS_UKURAN_MB * 1024 * 1024;
+async function kirimPesanAman(sock, jid, payload) {
+  try {
+    await sock.sendMessage(jid, payload);
+  } catch (err) {
+    console.error('[SEND-RETRY]', err.message);
+    if (!apakahErrorJaringan(err)) throw err;
+    await new Promise((r) => setTimeout(r, 2000));
+    await sock.sendMessage(jid, payload);
+  }
+}
 
-  const adalahVideo = EKSTENSI_VIDEO.has(ekstensi);
-  const adalahFoto = EKSTENSI_FOTO_STANDAR.has(ekstensi) || EKSTENSI_FOTO_KHUSUS.has(ekstensi);
-
-  if (!adalahVideo && !adalahFoto) {
-    await sock.sendMessage(jid, {
+async function tanganiDokumenSwhd(sock, jid, msg, docMsg, modeEnhance) {
+  const klasifikasi = klasifikasiDokumen(docMsg.fileName || '', docMsg.mimetype || '');
+  if (!klasifikasi.jenis) {
+    await kirimPesanAman(sock, jid, {
       text: 'Format dokumen tidak didukung. Kirim hanya file *foto* atau *video* sebagai Dokumen (bukan PDF, APK, ZIP, dll).\n\nBalas *0* untuk kembali ke Menu Utama.',
     });
     return;
   }
 
+  const ukuranByte = ambilUkuranFileByte(docMsg.fileLength);
+  const batasMasukByte = config.BATAS_UKURAN_MB * 1024 * 1024;
   if (ukuranByte > batasMasukByte) {
-    await sock.sendMessage(jid, {
-      text: `Ukuran file melebihi batas maksimal ${KONFIGURASI.BATAS_UKURAN_MB} MB. Silakan perkecil atau potong durasinya terlebih dahulu.`,
+    await kirimPesanAman(sock, jid, {
+      text: `Ukuran file melebihi batas maksimal ${config.BATAS_UKURAN_MB} MB. Silakan perkecil atau potong durasinya terlebih dahulu.`,
     });
     return;
   }
 
   if (sedangMemprosesTugasBerat) {
-    await sock.sendMessage(jid, {
-      text: 'Server sedang memproses file lain. Mohon tunggu sebentar lalu kirim ulang ya.',
+    await kirimPesanAman(sock, jid, {
+      text: 'HP/server sedang memproses file lain. Mohon tunggu sebentar lalu kirim ulang ya.',
     });
+    return;
+  }
+
+  const diskBebasMB = ambilDiskBebasMB(config.FOLDER_TEMP);
+  if (diskBebasMB !== null && diskBebasMB < config.GUARD.MIN_DISK_BEBAS_MB) {
+    await kirimPesanAman(sock, jid, {
+      text: 'Ruang penyimpanan sementara hampir penuh. Mohon coba lagi beberapa saat lagi.',
+    });
+    console.error(`[GUARD-DISK] Sisa disk ${diskBebasMB} MB < ${config.GUARD.MIN_DISK_BEBAS_MB} MB`);
+    return;
+  }
+
+  const ramBebasMB = ambilRamBebasMB();
+  if (ramBebasMB !== null && ramBebasMB < config.GUARD.MIN_RAM_BEBAS_MB) {
+    await kirimPesanAman(sock, jid, {
+      text: 'Memori HP sedang padat. Tunggu sebentar lalu kirim ulang ya.',
+    });
+    console.error(`[GUARD-RAM] Sisa RAM ${ramBebasMB} MB < ${config.GUARD.MIN_RAM_BEBAS_MB} MB`);
     return;
   }
 
   sedangMemprosesTugasBerat = true;
   const daftarTemp = [];
+  fileTempAktif = daftarTemp;
   const idTugas = buatIdUnik();
 
   try {
-    pastikanFolder(KONFIGURASI.FOLDER_TEMP);
-    await sock.sendMessage(jid, {
-      text: adalahVideo
-        ? 'Video diterima. Sedang diproses ke format SWHD, mohon tunggu...'
-        : 'Foto diterima. Sedang diproses ke format SWHD, mohon tunggu...',
+    pastikanFolder(config.FOLDER_TEMP);
+    const labelMode = modeEnhance ? 'SWHD Jernih' : 'SWHD Ringan';
+    await kirimPesanAman(sock, jid, {
+      text: klasifikasi.jenis === 'video'
+        ? `Video diterima. Sedang diproses ke *${labelMode}*, mohon tunggu...`
+        : `Foto diterima. Sedang diproses ke *${labelMode}*, mohon tunggu...`,
     });
 
-    const inputPath = path.join(KONFIGURASI.FOLDER_TEMP, `in_${idTugas}${ekstensi}`);
+    const inputPath = path.join(config.FOLDER_TEMP, `in_${idTugas}${klasifikasi.ekstensi}`);
     daftarTemp.push(inputPath);
-    await unduhDokumenKeDisk(sock, msg, inputPath);
+    await unduhDokumenKeDisk(sock, msg, inputPath, batasMasukByte);
 
-    const ukuranAktual = fs.statSync(inputPath).size;
-    if (ukuranAktual > batasMasukByte) {
-      await sock.sendMessage(jid, {
-        text: `Ukuran file melebihi batas maksimal ${KONFIGURASI.BATAS_UKURAN_MB} MB.`,
-      });
-      return;
-    }
-
-    if (adalahVideo) {
-      const outputPath = path.join(KONFIGURASI.FOLDER_TEMP, `out_${idTugas}.mp4`);
+    if (klasifikasi.jenis === 'video') {
+      const outputPath = path.join(config.FOLDER_TEMP, `out_${idTugas}.mp4`);
       daftarTemp.push(outputPath);
 
-      await prosesSwhdVideo(inputPath, outputPath);
+      const hasil = await prosesSwhdVideo({
+        inputPath,
+        outputPath,
+        config,
+        enhance: modeEnhance,
+        daftarTemp,
+      });
 
-      const ukuranHasilByte = fs.statSync(outputPath).size;
-      const batasStoryByte = KONFIGURASI.BATAS_VIDEO_STORY_MB * 1024 * 1024;
-
-      if (ukuranHasilByte > batasStoryByte) {
-        if (KONFIGURASI.SWHD_KIRIM_DOKUMEN_JIKA_LEBIH_64MB) {
-          await sock.sendMessage(jid, {
+      const batasStoryByte = config.BATAS_VIDEO_STORY_MB * 1024 * 1024;
+      if (hasil.ukuranHasil > batasStoryByte) {
+        if (config.SWHD_KIRIM_DOKUMEN_JIKA_LEBIH) {
+          await kirimPesanAman(sock, jid, {
             document: { url: outputPath },
             mimetype: 'video/mp4',
             fileName: `SWHD_${idTugas}.mp4`,
           });
         } else {
-          const ukuranMb = (ukuranHasilByte / (1024 * 1024)).toFixed(1);
-          await sock.sendMessage(jid, {
-            text: `Hasil video berukuran ${ukuranMb} MB (melebihi batas ${KONFIGURASI.BATAS_VIDEO_STORY_MB} MB untuk Status WA). Silakan potong durasi video menjadi lebih pendek lalu kirim ulang.`,
+          const ukuranMb = (hasil.ukuranHasil / (1024 * 1024)).toFixed(1);
+          await kirimPesanAman(sock, jid, {
+            text: `Hasil video masih ${ukuranMb} MB (melebihi batas ${config.BATAS_VIDEO_STORY_MB} MB Story WA). Silakan potong durasi video lebih pendek lalu kirim ulang.`,
           });
           return;
         }
       } else {
-        await sock.sendMessage(jid, {
+        await kirimPesanAman(sock, jid, {
           video: { url: outputPath },
           mimetype: 'video/mp4',
         });
       }
 
-      await sock.sendMessage(jid, {
-        text: 'Selesai! Video di atas siap langsung diteruskan ke Status WA.\n\nKirim dokumen lain untuk lanjut, atau balas *0* untuk kembali ke Menu Utama.',
+      const infoUkuran = (hasil.ukuranHasil / (1024 * 1024)).toFixed(1);
+      const catatan = hasil.dikompresUlang
+        ? ` (otomatis dikompres ke ${infoUkuran} MB agar muat Story WA)`
+        : ` (${infoUkuran} MB)`;
+
+      await kirimPesanAman(sock, jid, {
+        text: `Selesai! Video di atas siap langsung diteruskan ke Status WA${catatan}.\n\nKirim dokumen lain untuk lanjut, atau balas *0* untuk ke Menu Utama.`,
       });
     } else {
-      const outputPath = path.join(KONFIGURASI.FOLDER_TEMP, `out_${idTugas}.jpg`);
+      const outputPath = path.join(config.FOLDER_TEMP, `out_${idTugas}.jpg`);
       daftarTemp.push(outputPath);
 
-      await prosesSwhdFoto(inputPath, ekstensi, outputPath, daftarTemp);
+      await prosesSwhdFoto({
+        inputPath,
+        fotoKhusus: klasifikasi.fotoKhusus,
+        outputPath,
+        config,
+        enhance: modeEnhance,
+        daftarTemp,
+      });
 
-      await sock.sendMessage(jid, {
+      await kirimPesanAman(sock, jid, {
         image: { url: outputPath },
         mimetype: 'image/jpeg',
       });
 
-      await sock.sendMessage(jid, {
-        text: 'Selesai! Foto di atas siap langsung diteruskan ke Status WA.\n\nKirim dokumen lain untuk lanjut, atau balas *0* untuk kembali ke Menu Utama.',
+      await kirimPesanAman(sock, jid, {
+        text: 'Selesai! Foto di atas siap langsung diteruskan ke Status WA.\n\nKirim dokumen lain untuk lanjut, atau balas *0* untuk ke Menu Utama.',
       });
     }
   } catch (err) {
-    console.error('[SWHD-ERROR]', err);
-    await sock.sendMessage(jid, {
-      text: 'Maaf, file gagal diproses. Pastikan file tidak rusak dan coba kirim ulang beberapa saat lagi.',
-    });
+    console.error('[SWHD-ERROR]', err.message);
+
+    if (err.code === 'FILE_TOO_LARGE_STREAM') {
+      await kirimPesanAman(sock, jid, {
+        text: `Ukuran file melebihi batas maksimal ${config.BATAS_UKURAN_MB} MB.`,
+      });
+    } else if (err.userMessage) {
+      await kirimPesanAman(sock, jid, { text: err.userMessage });
+    } else if (err.killed || err.signal === 'SIGKILL') {
+      await kirimPesanAman(sock, jid, {
+        text: 'Proses melebihi batas waktu aman agar HP tidak panas/hang. Coba kirim video yang lebih pendek atau pilih Menu *2* (SWHD Ringan).',
+      });
+    } else if (apakahErrorJaringan(err)) {
+      await kirimPesanAman(sock, jid, {
+        text: 'Koneksi sedang tidak stabil saat mengunduh/mengirim file. Coba kirim ulang beberapa saat lagi.',
+      });
+    } else {
+      await kirimPesanAman(sock, jid, {
+        text: 'Maaf, file gagal diproses. Pastikan file tidak rusak dan coba kirim ulang.',
+      });
+    }
   } finally {
     hapusFileAman(daftarTemp);
+    fileTempAktif = [];
     sedangMemprosesTugasBerat = false;
   }
 }
@@ -571,14 +361,14 @@ async function tanganiPesanMasuk(sock, msg) {
 
   if (PERINTAH_MENU_GLOBAL.has(teksLower)) {
     setelSesi(jid, 'UTAMA');
-    await sock.sendMessage(jid, { text: teksMenuUtama() });
+    await kirimPesanAman(sock, jid, { text: teksMenuUtama(config) });
     return;
   }
 
   const sesi = ambilSesiAktif(jid);
   if (!sesi) {
     setelSesi(jid, 'UTAMA');
-    await sock.sendMessage(jid, { text: teksMenuUtama() });
+    await kirimPesanAman(sock, jid, { text: teksMenuUtama(config) });
     return;
   }
 
@@ -586,63 +376,100 @@ async function tanganiPesanMasuk(sock, msg) {
 
   if (teksLower === '0') {
     setelSesi(jid, 'UTAMA');
-    await sock.sendMessage(jid, { text: teksMenuUtama() });
+    await kirimPesanAman(sock, jid, { text: teksMenuUtama(config) });
     return;
   }
 
   if (sesi.tahap === 'UTAMA') {
     if (teksLower === '1') {
-      setelSesi(jid, 'SWHD');
-      await sock.sendMessage(jid, { text: teksMenuSwhd() });
+      setelSesi(jid, 'SWHD_ENHANCE');
+      await kirimPesanAman(sock, jid, { text: teksMenuSwhd(config, true) });
       return;
     }
     if (teksLower === '2') {
-      setelSesi(jid, 'BANTUAN');
-      await sock.sendMessage(jid, { text: teksMenuBantuan() });
+      setelSesi(jid, 'SWHD_RINGAN');
+      await kirimPesanAman(sock, jid, { text: teksMenuSwhd(config, false) });
       return;
     }
-    await sock.sendMessage(jid, { text: teksMenuUtama() });
+    if (teksLower === '3') {
+      setelSesi(jid, 'BANTUAN');
+      await kirimPesanAman(sock, jid, { text: teksMenuBantuan(config) });
+      return;
+    }
+    await kirimPesanAman(sock, jid, { text: teksMenuUtama(config) });
     return;
   }
 
   if (sesi.tahap === 'BANTUAN') {
-    await sock.sendMessage(jid, { text: teksMenuBantuan() });
+    await kirimPesanAman(sock, jid, { text: teksMenuBantuan(config) });
     return;
   }
 
-  if (sesi.tahap === 'SWHD') {
+  if (sesi.tahap === 'SWHD_ENHANCE' || sesi.tahap === 'SWHD_RINGAN') {
+    const modeEnhance = sesi.tahap === 'SWHD_ENHANCE';
+
     if (isiPesan.documentMessage) {
-      await tanganiDokumenSwhd(sock, jid, msg, isiPesan.documentMessage);
+      await tanganiDokumenSwhd(sock, jid, msg, isiPesan.documentMessage, modeEnhance);
       return;
     }
 
     if (isiPesan.imageMessage || isiPesan.videoMessage) {
-      await sock.sendMessage(jid, {
+      await kirimPesanAman(sock, jid, {
         text: 'Mohon kirim foto/video sebagai *Dokumen* (bukan kirim langsung dari galeri) agar kualitas asli tetap utuh.\n\nBalas *0* untuk kembali ke Menu Utama.',
       });
       return;
     }
 
-    await sock.sendMessage(jid, { text: teksMenuSwhd() });
+    await kirimPesanAman(sock, jid, { text: teksMenuSwhd(config, modeEnhance) });
   }
 }
 
-// ============================================================================
-// [JANGAN DIEDIT SEMBARANGAN] BAGIAN 8: KONEKSI BAILEYS & PAIRING CODE
-// ============================================================================
-async function mulaiBot() {
-  pastikanFolder(KONFIGURASI.FOLDER_SESI);
-  pastikanFolder(KONFIGURASI.FOLDER_TEMP);
-
-  const { state, saveCreds } = await useMultiFileAuthState(KONFIGURASI.FOLDER_SESI);
-
-  let version = [2, 3000, 1015901307];
-  try {
-    const infoVersi = await fetchLatestBaileysVersion();
-    if (infoVersi?.version) version = infoVersi.version;
-  } catch (err) {
-    console.error('[VERSI-BAILEYS]', err.message);
+function bersihkanSocketLama() {
+  if (timerPairing) {
+    clearTimeout(timerPairing);
+    timerPairing = null;
   }
+  if (!activeSock) return;
+
+  try {
+    activeSock.ev.removeAllListeners();
+  } catch (_) {}
+  try {
+    activeSock.ws?.close();
+  } catch (_) {}
+  activeSock = null;
+}
+
+function jadwalkanReconnect() {
+  if (sedangShutdown || sedangReconnect) return;
+  sedangReconnect = true;
+
+  const idx = Math.min(percobaanReconnect, BACKOFF_RECONNECT_MS.length - 1);
+  const jedaMs = BACKOFF_RECONNECT_MS[idx];
+  percobaanReconnect += 1;
+
+  console.error(`[KONEKSI] Reconnect dalam ${jedaMs / 1000} detik (percobaan #${percobaanReconnect})...`);
+  if (timerReconnect) clearTimeout(timerReconnect);
+  timerReconnect = setTimeout(() => {
+    sedangReconnect = false;
+    mulaiBot().catch((err) => {
+      console.error('[RECONNECT-ERROR]', err.message);
+      jadwalkanReconnect();
+    });
+  }, jedaMs);
+}
+
+async function mulaiBot() {
+  if (sedangShutdown) return;
+
+  pastikanFolder(config.FOLDER_SESI);
+  pastikanFolder(config.FOLDER_TEMP);
+  pastikanFolder(config.FOLDER_LOGS);
+
+  bersihkanSocketLama();
+
+  const { state, saveCreds } = await useMultiFileAuthState(config.FOLDER_SESI);
+  const version = await ambilVersiBaileys();
 
   const sock = makeWASocket({
     version,
@@ -650,30 +477,40 @@ async function mulaiBot() {
     printQRInTerminal: false,
     auth: state,
     browser: ['Ubuntu', 'Chrome', '20.0.04'],
-    keepAliveIntervalMs: KONFIGURASI.KONEKSI.KEEP_ALIVE_MS,
-    connectTimeoutMs: KONFIGURASI.KONEKSI.CONNECT_TIMEOUT_MS,
+    keepAliveIntervalMs: config.KONEKSI.KEEP_ALIVE_MS,
+    connectTimeoutMs: config.KONEKSI.CONNECT_TIMEOUT_MS,
+    defaultQueryTimeoutMs: 30000,
+    syncFullHistory: false,
+    markOnlineOnConnect: false,
     msgRetryCounterCache,
   });
+  activeSock = sock;
 
   sock.ev.on('creds.update', saveCreds);
 
   if (!sock.authState.creds.registered) {
-    if (timerPairing) clearTimeout(timerPairing);
+    if (!config.NOMOR_BOT) {
+      console.error('[CONFIG] NOMOR_BOT belum diisi di .env. Jalankan ./setup.sh atau isi .env terlebih dahulu.');
+      process.exit(1);
+    }
+
     timerPairing = setTimeout(async () => {
+      if (sedangShutdown || activeSock !== sock) return;
       try {
-        const nomorBersih = KONFIGURASI.NOMOR_BOT.replace(/\D/g, '');
-        const kode = await sock.requestPairingCode(nomorBersih);
+        const kode = await sock.requestPairingCode(config.NOMOR_BOT);
         const kodeFormat = kode?.match(/.{1,4}/g)?.join('-') || kode;
         console.log('========================================');
-        console.log(`[PAIRING CODE ${KONFIGURASI.NAMA_BOT}] : ${kodeFormat}`);
+        console.log(`[PAIRING CODE ${config.NAMA_BOT}] : ${kodeFormat}`);
+        console.log('Masukkan di WhatsApp: Perangkat tertaut -> Tautkan dengan nomor telepon');
         console.log('========================================');
       } catch (err) {
         console.error('[PAIRING-ERROR]', err.message);
       }
-    }, 3500);
+    }, 5000);
   }
 
   sock.ev.on('connection.update', (update) => {
+    if (activeSock !== sock) return;
     const { connection, lastDisconnect } = update;
 
     if (connection === 'open') {
@@ -682,7 +519,8 @@ async function mulaiBot() {
         timerPairing = null;
       }
       sedangReconnect = false;
-      console.log(`[${KONFIGURASI.NAMA_BOT}] Terhubung ke WhatsApp!`);
+      percobaanReconnect = 0;
+      console.log(`[${config.NAMA_BOT}] Terhubung ke WhatsApp! (Termux: ${config.TERMUX ? 'ya' : 'tidak'})`);
     }
 
     if (connection === 'close') {
@@ -691,47 +529,85 @@ async function mulaiBot() {
         timerPairing = null;
       }
 
-      const statusCode = new Boom(lastDisconnect?.error)?.output?.statusCode;
-      const perluReconnect = statusCode !== DisconnectReason.loggedOut;
-      console.error(`[KONEKSI] Terputus (kode: ${statusCode}). Reconnect: ${perluReconnect}`);
+      if (sedangShutdown) return;
 
-      if (perluReconnect && !sedangReconnect) {
-        sedangReconnect = true;
-        if (timerReconnect) clearTimeout(timerReconnect);
-        timerReconnect = setTimeout(() => {
-          sedangReconnect = false;
-          mulaiBot().catch((err) => console.error('[RECONNECT-ERROR]', err));
-        }, 4000);
-      } else if (!perluReconnect) {
-        console.error('[SESI] Akun loggedOut. Hapus folder sesi secara manual jika ingin pairing ulang.');
+      const statusCode = new Boom(lastDisconnect?.error)?.output?.statusCode;
+      if (statusCode === DisconnectReason.loggedOut) {
+        console.error('[SESI] Akun loggedOut. Hapus folder ./session lalu jalankan ulang untuk pairing baru.');
+        bersihkanSocketLama();
+        process.exit(EXIT_LOGGED_OUT);
       }
+
+      console.error(`[KONEKSI] Terputus (kode: ${statusCode ?? 'unknown'}).`);
+      jadwalkanReconnect();
     }
   });
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return;
+    if (type !== 'notify' || activeSock !== sock) return;
     for (const msg of messages) {
       try {
         await tanganiPesanMasuk(sock, msg);
       } catch (err) {
-        console.error('[MSG-ERROR]', err);
+        console.error('[MSG-ERROR]', err.message);
       }
     }
   });
 }
 
-// ============================================================================
-// [JANGAN DIEDIT SEMBARANGAN] BAGIAN 9: INISIALISASI & PENANGANAN ERROR GLOBAL
-// ============================================================================
+function shutdown(signal, exitCode = 0) {
+  if (sedangShutdown) return;
+  sedangShutdown = true;
+  console.log(`[SHUTDOWN] Menerima ${signal}, membersihkan file sementara...`);
+
+  if (timerGC) clearInterval(timerGC);
+  if (timerReconnect) clearTimeout(timerReconnect);
+  bersihkanSocketLama();
+  hapusFileAman(fileTempAktif);
+  bersihkanFolderTempTotal(config.FOLDER_TEMP);
+
+  process.exit(exitCode);
+}
+
+process.on('SIGINT', () => shutdown('SIGINT', 0));
+process.on('SIGTERM', () => shutdown('SIGTERM', 0));
+
 process.on('uncaughtException', (err) => {
   console.error('[UNCAUGHT-EXCEPTION]', err);
+  hapusFileAman(fileTempAktif);
+  process.exit(1);
 });
 
 process.on('unhandledRejection', (reason) => {
   console.error('[UNHANDLED-REJECTION]', reason);
 });
 
-bersihkanFolderTempSaatBoot();
-mulaiBot().catch((err) => {
+async function boot() {
+  const dihapus = bersihkanFolderTempTotal(config.FOLDER_TEMP);
+  if (dihapus > 0) console.log(`[BOOT] Membersihkan ${dihapus} berkas sampah lama di ./temp.`);
+
+  const cek = await cekPrasyaratSistem(config);
+  console.log(
+    `[CEK] ffmpeg=${cek.ffmpeg} ffprobe=${cek.ffprobe} drawtext=${cek.drawtext} magick=${cek.magickCmd || 'tidak'} font=${cek.fontPath ? path.basename(cek.fontPath) : 'default'}`
+  );
+  if (!cek.ffmpeg || !cek.ffprobe) {
+    console.error('[BOOT] ffmpeg/ffprobe wajib terpasang! Jalankan ./setup.sh untuk memasang dependensi.');
+    process.exit(1);
+  }
+  if (!cek.drawtext) {
+    console.warn('[BOOT] Peringatan: filter drawtext tidak terdeteksi di ffmpeg, watermark teks bisa gagal.');
+  }
+
+  timerGC = buatJadwalGC({
+    config,
+    sesiMap: sesiMenuPengguna,
+    sedangSibuk: () => sedangMemprosesTugasBerat,
+  });
+
+  await mulaiBot();
+}
+
+boot().catch((err) => {
   console.error('[BOOT-ERROR]', err);
+  process.exit(1);
 });
